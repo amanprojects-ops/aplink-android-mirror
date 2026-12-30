@@ -7,7 +7,7 @@ Production-ready **Multi-Device Android Remote Control & Automation System** (`c
 | Directory | Stack | Purpose |
 |---|---|---|
 | [`/desktop-c-app`](./desktop-c-app) | C11, Win32 API, WinSock2, `ws2bth.h` | Lightweight zero-dependency Windows GUI with ADB pipe bridge, TCP `:9090`, Bluetooth RFCOMM, Broadcast mode, and `scrcpy` live screen launcher |
-| [`/backend`](./backend) | Node.js, Express, `ws`, `node:sqlite` | REST API, persistent agent WebSocket hub (`/ws/agent`), JPEG frame relay (`/ws/stream/:id`), SQLite state/log store |
+| [`/backend`](./backend) | PHP 8.2+, `PDO` SQLite, RFC 6455 WS | Zero-dependency REST API, persistent agent WebSocket hub (`/ws/agent`), JPEG frame relay (`/ws/stream/:id`), SQLite state/log store |
 | [`/web-ui`](./web-ui) | HTML5, Tailwind CSS, Vanilla JS | Dark-mode mission-control dashboard with 3-phone grid, mini previews, and interactive tap/swipe/keyboard modal |
 | [`/android-agent`](./android-agent) | Kotlin, Android SDK 26+ | Persistent no-root agent with `ForegroundService`, `BOOT_COMPLETED`, `AccessibilityService`, `MediaProjection`, OkHttp WS auto-reconnect, TCP `:9090`, Bluetooth SPP |
 
@@ -16,8 +16,7 @@ Production-ready **Multi-Device Android Remote Control & Automation System** (`c
 1. **Start Backend + Web UI**
    ```bat
    cd backend
-   npm install
-   npm start
+   start-server.bat
    ```
    Open `http://localhost:8080`.
 
