@@ -5,6 +5,7 @@
  */
 
 #include "triadlink_transport.h"
+#include "triadlink_container.h"
 
 #define IDC_DEVICE_LIST     101
 #define IDC_STATUS_BAR      102
@@ -23,20 +24,25 @@
 #define IDC_HOST_INPUT      115
 #define IDC_PORT_INPUT      116
 #define IDC_LOG_BOX         117
+#define IDC_CHK_AUTO_LIVE   118
 
 #define WM_REFRESH_DEVICES  (WM_APP + 1)
+#define WM_AUTO_SYNC_DONE   (WM_APP + 2)
+#define IDT_AUTO_WATCH      9001
 
 static HWND g_hwnd_main = NULL;
 static HWND g_list_devices = NULL;
 static HWND g_lbl_status = NULL;
 static HWND g_txt_cmd = NULL;
 static HWND g_chk_broadcast = NULL;
+static HWND g_chk_auto_live = NULL;
 static HWND g_cmb_transport = NULL;
 static HWND g_txt_host = NULL;
 static HWND g_txt_port = NULL;
 static HWND g_txt_log = NULL;
 static HFONT g_font_ui = NULL;
 static HFONT g_font_mono = NULL;
+static volatile LONG g_scan_busy = 0;
 
 static TLDevice g_devices[TL_MAX_DEVICES];
 static int g_device_count = 0;
@@ -144,19 +150,25 @@ static void dispatch_shell_to_device(const TLDevice *d, const char *shell_cmd) {
     char json[3072];
     snprintf(json, sizeof(json), "{\"type\":\"shell\",\"command\":\"%s\"}", escaped);
 
+    bool is_bt = (_stricmp(d->transport, "Bluetooth") == 0) || tl_is_bt_mac(d->id);
     int mode = get_selected_transport();
     if (mode == 0) {
-        if (_stricmp(d->transport, "Bluetooth") == 0) mode = 4;
+        if (is_bt) mode = 4;
         else if (_stricmp(d->transport, "USB") == 0) mode = 1;
         else mode = 2;
+    } else if (is_bt && mode == 1) {
+        /* Never pass a Bluetooth MAC address to adb.exe — route to RFCOMM instead. */
+        mode = 4;
+        append_log("[INFO] Selected device is Bluetooth; routing to RFCOMM instead of ADB.");
     }
 
     static char header[TL_OUT_BUF_SIZE + 2560];
     if (mode == 1) {
         char args[2048];
         snprintf(args, sizeof(args), "shell %s", shell_cmd);
-        tl_adb_run(d->id, args, out, sizeof(out));
-        snprintf(header, sizeof(header), "[ADB -> %s] %s\r\n%s", d->id, shell_cmd, out[0] ? out : "(empty output)");
+        int rc = tl_adb_run(d->id, args, out, sizeof(out));
+        const char *display_out = out[0] ? out : (rc == 0 ? "(OK - exit 0)" : "(command failed)");
+        snprintf(header, sizeof(header), "[ADB -> %s] %s\r\n%s", d->id, shell_cmd, display_out);
     } else if (mode == 2) {
         char path[256];
         snprintf(path, sizeof(path), "/api/device/%s/shell", d->id);
@@ -218,15 +230,63 @@ static void dispatch_command(const char *shell_cmd) {
     dispatch_shell_to_device(&g_devices[idx], shell_cmd);
 }
 
+typedef struct {
+    TLDevice devices[TL_MAX_DEVICES];
+    int      count;
+} TLScanResult;
+
+static DWORD WINAPI auto_adb_scan_proc(LPVOID lp) {
+    (void)lp;
+    TLScanResult *res = (TLScanResult *)calloc(1, sizeof(TLScanResult));
+    if (res) {
+        res->count = tl_discover_adb_devices(res->devices, TL_MAX_DEVICES, 0);
+        if (g_hwnd_main && IsWindow(g_hwnd_main)) {
+            PostMessageA(g_hwnd_main, WM_AUTO_SYNC_DONE, 0, (LPARAM)res);
+        } else {
+            free(res);
+        }
+    }
+    InterlockedExchange(&g_scan_busy, 0);
+    return 0;
+}
+
+static void trigger_auto_adb_scan(void) {
+    if (g_chk_auto_live && SendMessageA(g_chk_auto_live, BM_GETCHECK, 0, 0) != BST_CHECKED) {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_scan_busy, 1, 0) != 0) {
+        return;
+    }
+    HANDLE h = CreateThread(NULL, 0, auto_adb_scan_proc, NULL, 0, NULL);
+    if (h) {
+        CloseHandle(h);
+    } else {
+        InterlockedExchange(&g_scan_busy, 0);
+    }
+}
+
 static void launch_selected_scrcpy(void) {
     int idx = get_selected_device_index();
     if (idx < 0) {
-        append_log("[WARN] Select a device before launching Live Screen.");
+        tl_container_ensure_window();
+        trigger_auto_adb_scan();
+        append_log("[INFO] Opened Live Screen Container; auto-attaching connected debug-mode devices.");
         return;
     }
-    char out[512];
-    tl_launch_scrcpy(g_devices[idx].id, out, sizeof(out));
-    append_log(out);
+    const TLDevice *d = &g_devices[idx];
+    if (_stricmp(d->transport, "Bluetooth") == 0 || tl_is_bt_mac(d->id)) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "[WARN] Cannot mirror Bluetooth device %s. Connect it via USB or Wi-Fi debug mode.", d->id);
+        append_log(msg);
+        return;
+    }
+    if (tl_container_attach_device(d)) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "[OK] Attached %s (%s) inside Live Screen Container.", d->name, d->id);
+        append_log(msg);
+    } else {
+        append_log("[ERROR] Live Screen Container reached max tile capacity.");
+    }
 }
 
 static HWND make_ctrl(const char *cls, const char *text, DWORD style,
@@ -266,10 +326,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageA(g_cmb_transport, CB_SETCURSEL, 0, 0);
 
             make_ctrl("BUTTON", "Refresh Devices", BS_PUSHBUTTON, 596, 11, 130, 26, hwnd, IDC_BTN_REFRESH, g_font_ui);
-            make_ctrl("BUTTON", "Launch Live Screen", BS_PUSHBUTTON, 736, 11, 140, 26, hwnd, IDC_BTN_SCRCPY, g_font_ui);
+            make_ctrl("BUTTON", "Live Container", BS_PUSHBUTTON, 736, 11, 140, 26, hwnd, IDC_BTN_SCRCPY, g_font_ui);
 
             /* Device list */
             make_ctrl("STATIC", "Connected Devices (USB / Wi-Fi / Hotspot / Bluetooth / Internet):", 0, 14, 48, 480, 20, hwnd, 0, g_font_ui);
+            g_chk_auto_live = make_ctrl("BUTTON", "Auto-launch debug devices in Live Container", BS_AUTOCHECKBOX,
+                                        520, 46, 356, 22, hwnd, IDC_CHK_AUTO_LIVE, g_font_ui);
+            SendMessageA(g_chk_auto_live, BM_SETCHECK, BST_CHECKED, 0);
             g_list_devices = make_ctrl("LISTBOX", "", LBS_NOTIFY | WS_VSCROLL | LBS_NOINTEGRALHEIGHT,
                                        14, 70, 862, 140, hwnd, IDC_DEVICE_LIST, g_font_mono);
 
@@ -295,7 +358,33 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_txt_log = make_ctrl("EDIT", "", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
                                   14, 344, 862, 200, hwnd, IDC_LOG_BOX, g_font_mono);
 
+            tl_container_init(hwnd, g_font_ui);
+            SetTimer(hwnd, IDT_AUTO_WATCH, 3000, NULL);
             PostMessageA(hwnd, WM_REFRESH_DEVICES, 0, 0);
+            trigger_auto_adb_scan();
+            return 0;
+        }
+        case WM_TIMER:
+            if (wp == IDT_AUTO_WATCH) {
+                trigger_auto_adb_scan();
+            }
+            return 0;
+        case WM_AUTO_SYNC_DONE: {
+            TLScanResult *res = (TLScanResult *)lp;
+            if (res) {
+                if (res->count > 0 || (g_container.hwnd && IsWindowVisible(g_container.hwnd))) {
+                    tl_container_sync_adb_devices(res->devices, res->count);
+                }
+                free(res);
+            }
+            return 0;
+        }
+        case WM_TL_CONTAINER_LOG: {
+            char *text = (char *)lp;
+            if (text) {
+                append_log(text);
+                free(text);
+            }
             return 0;
         }
         case WM_REFRESH_DEVICES:
@@ -328,6 +417,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY:
+            KillTimer(hwnd, IDT_AUTO_WATCH);
+            tl_container_shutdown();
             if (g_font_ui) DeleteObject(g_font_ui);
             if (g_font_mono) DeleteObject(g_font_mono);
             WSACleanup();
@@ -342,6 +433,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     (void)hPrev;
     (void)lpCmdLine;
 
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     tl_winsock_init();
 
     const char *CLASS_NAME = "TriadLinkCoreWindow";
@@ -365,7 +457,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
 
     g_hwnd_main = CreateWindowExA(
         0, CLASS_NAME,
-        "TriadLink Core — Multi-Device Android Controller",
+        "TriadLink Core - Multi-Device Android Controller",
         style,
         CW_USEDEFAULT, CW_USEDEFAULT,
         rc.right - rc.left, rc.bottom - rc.top,
@@ -385,5 +477,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+    CoUninitialize();
     return (int)msg.wParam;
 }
