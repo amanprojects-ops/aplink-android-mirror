@@ -5,7 +5,7 @@ TriadLink Core (`com.amanprojects.triadlink.agent`) is a multi-device Android re
 ## Monorepo Layout
 
 - `/desktop-c-app` — Native C11 Win32 desktop controller (Win32 GUI, ADB hidden pipe bridge, WinSock2 TCP client, Bluetooth RFCOMM client, `scrcpy` launcher).
-- `/backend` — Node.js Express + `ws` WebSocket + `node:sqlite` central relay & REST API server (`http://localhost:8080`).
+- `/backend` — Pure PHP 8.2+ (zero Composer deps) HTTP + RFC 6455 WebSocket + `PDO` SQLite central relay & REST API server (`http://localhost:8080`).
 - `/web-ui` — Dark-mode mission-control SPA (HTML5, Tailwind CSS CDN, Vanilla JS) served by `/backend`.
 - `/android-agent` — Native Kotlin Android agent (SDK 26+, `ForegroundService`, `BOOT_COMPLETED`, `AccessibilityService`, `MediaProjection`, OkHttp WebSocket, direct TCP `:9090`, Bluetooth SPP RFCOMM).
 - `auto-commit-tag.bat` — Windows script that creates **one separate git commit per file** and creates an annotated git tag.
@@ -26,12 +26,16 @@ gcc triadlink_desktop.c -o TriadLinkDesktop.exe -lws2_32 -mwindows
 ```
 
 ### 2. Backend Server (`/backend`)
-Requires Node.js 22.5+ (uses built-in `node:sqlite`; tested on Node 24.18.0).
+Requires PHP 8.2+ CLI with `pdo_sqlite` (built into XAMPP at `C:\xampp\php\php.exe`). Zero Composer dependencies required.
 
 ```bat
 cd backend
-npm install
-npm start
+start-server.bat
+```
+
+Or run directly:
+```bat
+C:\xampp\php\php.exe backend\server.php
 ```
 
 USB reverse tether bridge (auto-configures `adb reverse tcp:8080 tcp:8080` and `tcp:9090` forwarding):
