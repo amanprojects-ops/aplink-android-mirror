@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TriadLink Core — Mission Control</title>
+  <link rel="manifest" href="/manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="antialiased">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- Header -->
+    <header class="panel px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
+          <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <rect x="3" y="4" width="6" height="16" rx="1.5"></rect>
+            <rect x="10" y="2" width="6" height="20" rx="1.5"></rect>
+            <rect x="17" y="6" width="4" height="12" rx="1.2"></rect>
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight text-slate-100 leading-tight">TriadLink Core</h1>
+          <p class="text-xs text-slate-400 mono">Multi-Device Android Mission Control • USB / Wi-Fi / Hotspot / BT / Internet</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <div id="backend-pill" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-slate-700/60 text-xs mono text-slate-300">
+          <span id="backend-dot" class="status-dot offline"></span>
+          <span id="backend-text">Connecting…</span>
+        </div>
+        <div class="px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs mono text-emerald-300">
+          <span id="online-count">0</span> / 3 Online
+        </div>
+        <button id="btn-refresh" class="btn">↻ Refresh</button>
+      </div>
+    </header>
+
+    <!-- Broadcast Command Bar -->
+    <section class="panel p-4 flex flex-col lg:flex-row lg:items-center gap-3">
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="badge badge-wifi">Broadcast</span>
+        <span class="text-xs text-slate-400">All online phones</span>
+      </div>
+      <div class="flex-1 flex gap-2">
+        <input
+          id="broadcast-input"
+          type="text"
+          placeholder="Shell command for all 3 phones (e.g. input keyevent 224 or wm size)"
+          class="flex-1 bg-slate-950/80 border border-slate-700/70 rounded-lg px-3.5 py-2 text-sm mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+        />
+        <button id="btn-broadcast-send" class="btn btn-primary shrink-0">Send to All</button>
+      </div>
+      <div class="flex flex-wrap gap-1.5 shrink-0">
+        <button data-broadcast-key="3" class="btn text-xs">Home</button>
+        <button data-broadcast-key="4" class="btn text-xs">Back</button>
+        <button data-broadcast-key="187" class="btn text-xs">Recents</button>
+        <button data-broadcast-key="26" class="btn text-xs">Power</button>
+        <button data-broadcast-key="24" class="btn text-xs">Vol+</button>
+        <button data-broadcast-key="25" class="btn text-xs">Vol−</button>
+      </div>
+    </section>
+
+    <!-- 3-Phone Device Grid -->
+    <section>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">Connected Fleet</h2>
+        <span id="last-sync" class="text-xs mono text-slate-500">Syncing…</span>
+      </div>
+      <div id="device-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <!-- Populated dynamically by app.js -->
+      </div>
+    </section>
+
+    <!-- Command Activity Logs -->
+    <section class="panel p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">Command & Relay Telemetry</h2>
+        <span class="text-xs mono text-slate-500">SQLite persistent log</span>
+      </div>
+      <div id="logs-container" class="space-y-1.5 max-h-56 overflow-y-auto mono text-xs">
+        <p class="text-slate-500">Waiting for activity…</p>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Interactive Control Modal -->
+  <div id="control-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden border border-sky-500/30 shadow-2xl">
+
+      <!-- Modal Header -->
+      <div class="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3 min-w-0">
+          <span id="modal-dot" class="status-dot online"></span>
+          <div class="min-w-0">
+            <h3 id="modal-title" class="font-semibold text-slate-100 truncate">Device Control</h3>
+            <p id="modal-subtitle" class="text-xs mono text-slate-400 truncate">—</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="modal-stream-badge" class="badge badge-wifi">WS Idle</span>
+          <button id="btn-close-modal" class="btn btn-danger">✕ Close</button>
+        </div>
+      </div>
+
+      <!-- Modal Body -->
+      <div class="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 overflow-y-auto">
+
+        <!-- Live Interactive Screen -->
+        <div class="lg:col-span-6 flex flex-col gap-3">
+          <div id="modal-screen" class="modal-screen-wrap" tabindex="0" title="Click to tap, drag to swipe, type to send keys">
+            <img id="modal-screen-img" alt="Live device screen" class="hidden" />
+            <div id="modal-screen-placeholder" class="text-center px-6 py-12 space-y-2">
+              <p class="text-slate-300 font-medium text-sm">Live Stream Standby</p>
+              <p class="text-xs text-slate-500 mono">Click/drag anywhere on this canvas to dispatch tap &amp; swipe events to the phone, or start MediaProjection in Triad Agent.</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap justify-between gap-1.5">
+            <button data-modal-key="4" class="btn flex-1">◁ Back</button>
+            <button data-modal-key="3" class="btn flex-1">◯ Home</button>
+            <button data-modal-key="187" class="btn flex-1">▢ Recents</button>
+            <button data-modal-key="26" class="btn flex-1">⏻ Power</button>
+            <button data-modal-key="24" class="btn">Vol+</button>
+            <button data-modal-key="25" class="btn">Vol−</button>
+          </div>
+        </div>
+
+        <!-- Keyboard, Text & Shell Console -->
+        <div class="lg:col-span-6 flex flex-col gap-4">
+          <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-2">
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Send Text / Keyboard Input</p>
+            <div class="flex gap-2">
+              <input
+                id="modal-text-input"
+                type="text"
+                placeholder="Type text to inject on the phone…"
+                class="flex-1 bg-slate-900 border border-slate-700/70 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+              <button id="btn-modal-text" class="btn btn-primary">Send Text</button>
+            </div>
+            <p class="text-[11px] text-slate-500">Tip: Focus the live screen box and type directly — Enter, Backspace, Escape (Back), and characters stream in real time.</p>
+          </div>
+
+          <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 flex-1 flex flex-col gap-2.5">
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Remote Shell (Agent / Shizuku / ADB)</p>
+            <div class="flex gap-2">
+              <input
+                id="modal-shell-input"
+                type="text"
+                placeholder="e.g. dumpsys battery | grep level"
+                class="flex-1 bg-slate-900 border border-slate-700/70 rounded-lg px-3 py-2 text-sm mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              />
+              <button id="btn-modal-shell" class="btn btn-primary">Run</button>
+            </div>
+            <pre id="modal-shell-output" class="flex-1 min-h-[220px] max-h-72 overflow-y-auto bg-black/50 border border-slate-800 rounded-lg p-3 text-xs mono text-emerald-300 whitespace-pre-wrap break-words">Ready.</pre>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="fixed bottom-5 right-5 z-[60] hidden px-4 py-2.5 rounded-xl border text-xs mono shadow-xl"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
