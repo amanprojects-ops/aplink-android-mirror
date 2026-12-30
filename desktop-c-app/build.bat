@@ -22,7 +22,7 @@ if errorlevel 1 (
 )
 
 pushd "%~dp0" >nul
-"%GCC_BIN%" -std=c11 -Wall -Wextra triadlink_desktop.c -o TriadLinkDesktop.exe -lws2_32 -mwindows
+"%GCC_BIN%" -std=c11 -Wall -Wextra triadlink_desktop.c -o TriadLinkDesktop.exe -lws2_32 -lole32 -lwindowscodecs -luuid -lgdi32 -mwindows
 if errorlevel 1 (
     echo [ERROR] Compilation failed.
     popd >nul
