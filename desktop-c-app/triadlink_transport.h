@@ -212,7 +212,80 @@ static inline int tl_exec_hidden(const char *cmd_line, char *out_buf, size_t out
     return (int)exit_code;
 }
 
+static inline bool tl_is_bt_mac(const char *s) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len != 17) return false;
+    char sep = s[2];
+    if (sep != ':' && sep != '-') return false;
+    for (int i = 0; i < 17; i++) {
+        if (i == 2 || i == 5 || i == 8 || i == 11 || i == 14) {
+            if (s[i] != sep) return false;
+        } else {
+            if (!isxdigit((unsigned char)s[i])) return false;
+        }
+    }
+    return true;
+}
+
+static inline bool tl_find_scrcpy_path(char *out, size_t out_sz) {
+    DWORD found = SearchPathA(NULL, "scrcpy.exe", NULL, (DWORD)out_sz, out, NULL);
+    if (found > 0 && found < out_sz) {
+        return true;
+    }
+
+    char exe_dir[MAX_PATH] = {0};
+    DWORD n = GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        char *slash = strrchr(exe_dir, '\\');
+        if (slash) {
+            *slash = '\0';
+            char candidate[MAX_PATH * 2];
+            snprintf(candidate, sizeof(candidate), "%s\\scrcpy.exe", exe_dir);
+            if (tl_file_exists(candidate)) {
+                snprintf(out, out_sz, "%s", candidate);
+                return true;
+            }
+            snprintf(candidate, sizeof(candidate), "%s\\scrcpy\\scrcpy.exe", exe_dir);
+            if (tl_file_exists(candidate)) {
+                snprintf(out, out_sz, "%s", candidate);
+                return true;
+            }
+        }
+    }
+
+    const char *fixed_paths[] = {
+        "C:\\scrcpy\\scrcpy.exe",
+        "C:\\Program Files\\scrcpy\\scrcpy.exe",
+        "C:\\tools\\scrcpy\\scrcpy.exe"
+    };
+    for (size_t i = 0; i < sizeof(fixed_paths) / sizeof(fixed_paths[0]); i++) {
+        if (tl_file_exists(fixed_paths[i])) {
+            snprintf(out, out_sz, "%s", fixed_paths[i]);
+            return true;
+        }
+    }
+
+    char local_app[MAX_PATH] = {0};
+    if (GetEnvironmentVariableA("LOCALAPPDATA", local_app, MAX_PATH) > 0) {
+        char candidate[MAX_PATH * 2];
+        snprintf(candidate, sizeof(candidate), "%s\\scrcpy\\scrcpy.exe", local_app);
+        if (tl_file_exists(candidate)) {
+            snprintf(out, out_sz, "%s", candidate);
+            return true;
+        }
+    }
+
+    out[0] = '\0';
+    return false;
+}
+
 static inline int tl_adb_run(const char *device_id, const char *adb_args, char *out_buf, size_t out_sz) {
+    if (device_id && tl_is_bt_mac(device_id)) {
+        snprintf(out_buf, out_sz, "[ERROR] Refused to send Bluetooth MAC (%s) to ADB. Bluetooth devices use RFCOMM transport.", device_id);
+        return -1;
+    }
+
     char adb_path[MAX_PATH];
     tl_resolve_tool_path("adb.exe", "Android\\Sdk\\platform-tools\\adb.exe", adb_path, sizeof(adb_path));
 
@@ -225,9 +298,149 @@ static inline int tl_adb_run(const char *device_id, const char *adb_args, char *
     return tl_exec_hidden(cmd, out_buf, out_sz, 12000);
 }
 
+/* Binary-safe hidden process execution (e.g., for `adb exec-out screencap -p`). */
+static inline unsigned char *tl_exec_hidden_binary(const char *cmd_line, size_t *out_len, DWORD timeout_ms) {
+    if (out_len) *out_len = 0;
+
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
+
+    HANDLE read_pipe = NULL;
+    HANDLE write_pipe = NULL;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+        return NULL;
+    }
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = write_pipe;
+    si.hStdError = NULL;
+    si.hStdInput = NULL;
+
+    char mutable_cmd[2048];
+    snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmd_line);
+
+    BOOL ok = CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(write_pipe);
+    if (!ok) {
+        CloseHandle(read_pipe);
+        return NULL;
+    }
+
+    size_t cap = 262144; /* 256 KB initial */
+    size_t len = 0;
+    unsigned char *buf = (unsigned char *)malloc(cap);
+    if (!buf) {
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(read_pipe);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return NULL;
+    }
+
+    DWORD start_tick = GetTickCount();
+    const size_t max_bytes = 8 * 1024 * 1024; /* 8 MB cap per frame */
+    while (len < max_bytes) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(read_pipe, NULL, 0, NULL, &avail, NULL)) {
+            break;
+        }
+        if (avail > 0) {
+            if (len + avail + 1 > cap) {
+                size_t new_cap = cap * 2;
+                while (new_cap < len + avail + 1) new_cap *= 2;
+                if (new_cap > max_bytes) new_cap = max_bytes;
+                unsigned char *tmp = (unsigned char *)realloc(buf, new_cap);
+                if (!tmp) break;
+                buf = tmp;
+                cap = new_cap;
+            }
+            DWORD to_read = avail;
+            if (len + to_read > cap) to_read = (DWORD)(cap - len);
+            DWORD got = 0;
+            if (!ReadFile(read_pipe, buf + len, to_read, &got, NULL) || got == 0) {
+                break;
+            }
+            len += got;
+        } else {
+            DWORD wait_rc = WaitForSingleObject(pi.hProcess, 25);
+            if (wait_rc == WAIT_OBJECT_0) {
+                while (len < max_bytes) {
+                    if (len + 65536 > cap) {
+                        size_t new_cap = cap * 2;
+                        if (new_cap > max_bytes) new_cap = max_bytes;
+                        if (new_cap <= cap) break;
+                        unsigned char *tmp = (unsigned char *)realloc(buf, new_cap);
+                        if (!tmp) break;
+                        buf = tmp;
+                        cap = new_cap;
+                    }
+                    DWORD got = 0;
+                    if (!ReadFile(read_pipe, buf + len, (DWORD)(cap - len), &got, NULL) || got == 0) {
+                        break;
+                    }
+                    len += got;
+                }
+                break;
+            }
+            if ((GetTickCount() - start_tick) > timeout_ms) {
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+        }
+    }
+
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(read_pipe);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (exit_code != 0 || len < 8) {
+        free(buf);
+        return NULL;
+    }
+
+    if (out_len) *out_len = len;
+    return buf;
+}
+
+static inline bool tl_adb_get_wm_size(const char *device_id, int *out_w, int *out_h) {
+    char buf[512];
+    if (tl_adb_run(device_id, "shell wm size", buf, sizeof(buf)) != 0) {
+        return false;
+    }
+    const char *p = strstr(buf, "Override size:");
+    if (!p) p = strstr(buf, "Physical size:");
+    if (!p) return false;
+    int w = 0, h = 0;
+    if (sscanf(p, "%*[^0-9]%dx%d", &w, &h) == 2 && w > 0 && h > 0) {
+        *out_w = w;
+        *out_h = h;
+        return true;
+    }
+    return false;
+}
+
 static inline int tl_launch_scrcpy(const char *device_id, char *out_buf, size_t out_sz) {
+    if (tl_is_bt_mac(device_id)) {
+        snprintf(out_buf, out_sz, "[ERROR] Live screen requires USB or Wi-Fi ADB debugging (not Bluetooth MAC %s).", device_id);
+        return -1;
+    }
+
     char scrcpy_path[MAX_PATH];
-    tl_resolve_tool_path("scrcpy.exe", "scrcpy\\scrcpy.exe", scrcpy_path, sizeof(scrcpy_path));
+    if (!tl_find_scrcpy_path(scrcpy_path, sizeof(scrcpy_path))) {
+        snprintf(out_buf, out_sz, "[INFO] scrcpy.exe not installed; using built-in Live Screen Container for %s.", device_id);
+        return -2; /* Caller should open built-in container mirror */
+    }
 
     char cmd[1024];
     snprintf(cmd, sizeof(cmd), "\"%s\" -s \"%s\" --window-title \"TriadLink - %s\"",
@@ -239,11 +452,11 @@ static inline int tl_launch_scrcpy(const char *device_id, char *out_buf, size_t 
     ZeroMemory(&pi, sizeof(pi));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
+    si.wShowWindow = SW_SHOW;
 
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
         DWORD err = GetLastError();
-        snprintf(out_buf, out_sz, "[ERROR] Unable to launch scrcpy (%lu). Ensure scrcpy.exe is installed in PATH.", err);
+        snprintf(out_buf, out_sz, "[ERROR] Unable to launch scrcpy (%lu). Falling back to built-in mirror.", err);
         return -1;
     }
 
@@ -569,7 +782,9 @@ static inline int tl_discover_adb_devices(TLDevice *devices, int max_devices, in
         }
         char serial[TL_MAX_ID_LEN] = {0};
         char state[32] = {0};
-        if (sscanf(line, "%127s %31s", serial, state) == 2 && strcmp(state, "device") == 0) {
+        if (sscanf(line, "%127s %31s", serial, state) == 2 &&
+            strcmp(state, "device") == 0 &&
+            !tl_is_bt_mac(serial)) {
             bool dup = false;
             for (int i = 0; i < count; i++) {
                 if (strcmp(devices[i].id, serial) == 0) { dup = true; break; }
