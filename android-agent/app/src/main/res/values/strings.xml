@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Triad Agent</string>
+    <string name="accessibility_service_label">Triad Agent Remote Control</string>
+    <string name="accessibility_service_description">Allows TriadLink Core to execute remote taps, swipes, text input, and global navigation actions without root.</string>
+</resources>
